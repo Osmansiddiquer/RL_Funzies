@@ -2,6 +2,9 @@
 import gymnasium as gym
 import ale_py
 import math
+import torch
+from torch import nn
+from torch.distributions import Categorical
 
 def to_rad(angle_deg: float):
     return angle_deg * math.pi/180
@@ -20,21 +23,33 @@ def cartpole_reward(obs):
     reward = reward_factor * (1 - (err_pole_angle/POLE_ANGLE_MAX))
     return reward
 
-# def action_generator():
-    
 
 
 env = gym.make("CartPole-v1", render_mode = 'human')
-
 observation, info = env.reset(seed=42)
+num_obs = observation.shape[0]
+
+cartpole_policy = nn.Sequential(
+    nn.Linear(num_obs, 64),
+    nn.ReLU(),
+    nn.Linear(64, 64),
+    nn.ReLU(),
+    nn.Linear(64, 2),
+)
+
+obs_tensor = torch.as_tensor(observation, dtype=torch.float32)
+action = cartpole_policy(obs_tensor)
+
+
 reward_cum = 0
-for _ in range(1000):
+for _ in range(100):
     action = env.action_space.sample()
+    # print(action)
     observation, reward, terminated, truncated, info = env.step(action)
     # reward shaping
     reward_cum += cartpole_reward(observation)
 
-    print(observation)
+    # print(observation)
 
     if terminated or truncated:
         observation, info = env.reset()
