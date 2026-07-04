@@ -85,14 +85,18 @@ POLE_ANGLE_MAX = to_rad(24)
 
 POLE_ANGLE_SPAN = abs(POLE_ANGLE_MIN) + abs(POLE_ANGLE_MAX)
 
-# def cartpole_reward(obs):
-#     cart_pos        = obs[0]; cart_vel        = obs[1]
-#     pole_angle      = obs[2]; pole_ang_vel    = obs[3]
+def cartpole_reward(obs, rew, ter, trun, info):
+    cart_pos        = obs[0]; cart_vel        = obs[1]
+    pole_angle      = obs[2]; pole_ang_vel    = obs[3]
 
-#     err_pole_angle = abs(pole_angle)
-#     reward_factor = 5
-#     reward = reward_factor * (1 - (err_pole_angle/POLE_ANGLE_MAX))
-#     return reward
+    err_pole_angle = abs(pole_angle)
+    reward_factor = 2
+    reward = reward_factor * (1 - (err_pole_angle/POLE_ANGLE_MAX))
+    if (pole_angle * pole_ang_vel) <= 0:
+        # if the pole is falling in the opposite direction of its angular velocity, give a bonus
+        reward += 0.5
+    
+    return reward + rew
 
 
 # cartpole_policy = nn.Sequential(
@@ -130,27 +134,32 @@ def generate_episodes(env, policy, num_episodes = 10):
     """
     episodes_cum_reward = []
     total_rewards = []
+    steps_list = []
+    steps = 0
     for _ in range(num_episodes):
         episode = []
         total_reward = 0
         observation, info = env.reset()
         terminated = False
         truncated = False
-
+        steps = 0
         while not (terminated or truncated):
             action = policy(torch.as_tensor(observation, dtype=torch.float32))
             next_observation, reward, terminated, truncated, info = env.step(action)
             episode.append((observation, action, reward))
+            steps += 1
             total_reward += reward
             observation = next_observation
 
         episodes_cum_reward.append((episode, total_reward, truncated))
         total_rewards.append(total_reward)
+        steps_list.append(steps)
 
 
     avg_reward = sum(total_rewards)/num_episodes
     median_reward = sorted(total_rewards)[len(total_rewards)//2]
-    return episodes_cum_reward, avg_reward, median_reward
+    avg_steps = sum(steps_list)/num_episodes if steps_list else 0
+    return episodes_cum_reward, avg_reward, median_reward, avg_steps
 
 def action_sampler(nn_policy):
     """
@@ -175,17 +184,25 @@ def prepare_training_data_from_episodes(episodes, threshold_cum_reward=15):
         A list of tuple (observations, actions).
     """
     training_data = []
-    for i in range(len(episodes)):
-        truncated = episodes[i][2]
-        total_reward = episodes[i][1]
-        if total_reward >= threshold_cum_reward:
-            episode = episodes[i][0]
-            num_steps = len(episode)
-            for step_no, step in enumerate(episode):
-                observation, action, reward = step
-                if truncated or step_no < num_steps - 10:
-                    training_data.append((list(observation), action))
+    valid_ep_counter = 0
+    while(training_data == []):
+        for i in range(len(episodes)):
+            truncated = episodes[i][2]
+            total_reward = episodes[i][1]
+            if total_reward >= threshold_cum_reward:
+                episode = episodes[i][0]
+                num_steps = len(episode)
+                valid_ep_counter += 1
+                for step_no, step in enumerate(episode):
+                    observation, action, reward = step
+                    if truncated or step_no < num_steps - 10:
+                        training_data.append((list(observation), action))
+        if training_data == []:
+            print("warning: no training data found for threshold_cum_reward = ", threshold_cum_reward, " . Lowering threshold by 5.")
+            threshold_cum_reward -= 5
         
+
+    print(f"Valid episodes found: {valid_ep_counter}/{len(episodes)}. Training data size: {len(training_data)}")
     return training_data
     
 
@@ -195,7 +212,6 @@ def train_policy_from_data(training_data, policy):
     Takes in a previous model to continue training from
     
     """
-
     # make a one-hot encoded representation of the actions
     encoder = OneHotEncoder(sparse_output=False)
     y_raw = [action for _, action in training_data]
@@ -278,26 +294,35 @@ def initialize_nn_policy(env: Environment):
 
 
 if __name__ == "__main__":
-    env = Environment(gym.make("CartPole-v1"))
-    training_loops = 10 # Kinda online training?. We generate episodes, then train on them, then repeat.
+    env = gym.make("CartPole-v1")
+    env.unwrapped.x_threshold = 1.0              # Inverse of pole length
+    # env.unwrapped.theta_threshold_radians = 0.418  # Increase allowed pole lean (~24 degrees)
+
+    env = Environment(env)
+    training_loops = 20 # Kinda online training?. We generate episodes, then train on them, then repeat.
     
     policy = initialize_random_policy(env)
     nn_policy = initialize_nn_policy(env)
     
     for i in tqdm(range(training_loops), desc="Training Loops"):
-        episodes, avg_reward, med_reward = generate_episodes(env, policy, num_episodes = 30)
-        print(f"Training loop {i}: Avg Reward: {avg_reward}, Median Reward: {med_reward}")
-        data = prepare_training_data_from_episodes(episodes, threshold_cum_reward=15+50*i)
+        episodes, avg_reward, med_reward, avg_steps = generate_episodes(env, policy, num_episodes = 10)
+        print(f"Training loop {i}: Avg Reward: {avg_reward:.1f}, Median Reward: {med_reward:.1f}, Avg Steps: {avg_steps:.1f}")
+        data = prepare_training_data_from_episodes(episodes, threshold_cum_reward=min(480, 15+30*i))
         nn_policy = train_policy_from_data(data, nn_policy)
         policy = action_sampler(nn_policy)
+        # if (avg_reward == 500):
+        #     print("Max reward reached. Stopping training.")
+        #     break
 
     torch.save(nn_policy.state_dict(), f"policy_{training_loops}.pt")
 
     # load the model and test it
     nn_policy.load_state_dict(torch.load(f"policy_{training_loops}.pt"))
 
-    env_render = Environment(gym.make("CartPole-v1", render_mode="human"))
+    env_render = gym.make("CartPole-v1", render_mode="human")
+    env_render.unwrapped.x_threshold = 2.0              # Inverse of pole length
+    env_render = Environment(env_render)
     policy = action_sampler(nn_policy)
-    episodes, avg_reward, med_reward = generate_episodes(env_render, policy, num_episodes = 1)
-    print(f"Final Test: Avg Reward: {avg_reward}, Median Reward: {med_reward}")
+    episodes, avg_reward, med_reward, avg_steps = generate_episodes(env_render, policy, num_episodes = 1)
+    print(f"Final Test: Avg Reward: {avg_reward:.1f}, Median Reward: {med_reward:.1f}, Avg Steps: {avg_steps:.1f}")
 
