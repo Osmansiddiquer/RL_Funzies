@@ -166,7 +166,7 @@ def action_sampler(nn_policy):
     return policy_fn
 
 
-def prepare_training_data_from_episodes(episodes):
+def prepare_training_data_from_episodes(episodes, threshold_cum_reward=15):
     """
     Prepares training data from episodes.
     Args:
@@ -174,8 +174,6 @@ def prepare_training_data_from_episodes(episodes):
     Returns:
         A list of tuple (observations, actions).
     """
-
-    threshold_cum_reward = 15
     training_data = []
     for i in range(len(episodes)):
         truncated = episodes[i][2]
@@ -284,15 +282,13 @@ if __name__ == "__main__":
     training_loops = 10 # Kinda online training?. We generate episodes, then train on them, then repeat.
     
     policy = initialize_random_policy(env)
+    nn_policy = initialize_nn_policy(env)
     
     for i in tqdm(range(training_loops), desc="Training Loops"):
-        episodes, avg_reward, med_reward = generate_episodes(env, policy, num_episodes = 10)
+        episodes, avg_reward, med_reward = generate_episodes(env, policy, num_episodes = 30)
         print(f"Training loop {i}: Avg Reward: {avg_reward}, Median Reward: {med_reward}")
-        data = prepare_training_data_from_episodes(episodes)
-        if i == 0:
-            nn_policy = initialize_nn_policy(env)
+        data = prepare_training_data_from_episodes(episodes, threshold_cum_reward=15+50*i)
         nn_policy = train_policy_from_data(data, nn_policy)
-
         policy = action_sampler(nn_policy)
 
     torch.save(nn_policy.state_dict(), f"policy_{training_loops}.pt")
