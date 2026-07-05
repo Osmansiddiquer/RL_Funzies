@@ -86,3 +86,4 @@ triton==3.7.1
 typing_extensions==4.15.0
 wcwidth==0.8.1
 zipp==4.1.0
+pandas==3.0.3

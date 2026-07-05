@@ -120,9 +120,9 @@ def action_sampler(nn_policy):
         with torch.no_grad():
             logits = nn_policy(obs_tensor)
             # add a random vector with the same shape as logits to break ties randomly
-            if (random.random() < 0.01): 
+            if (random.random() < 0.001): 
                 print(f"logits: {np.array(logits)[0]}") 
-            logits += torch.rand_like(logits) * 0.5
+            logits += torch.randn_like(logits) * 0.1
             
 
         # dist = Categorical(logits=logits)
@@ -160,7 +160,7 @@ def prepare_training_data_from_episodes(episodes, threshold_cum_reward=15):
             threshold_cum_reward -= 5
         
 
-    print(f"Valid episodes found: {valid_ep_counter}/{len(episodes)}. Training data size: {len(training_data)}")
+    print(f"Valid episodes found: {valid_ep_counter}/{len(episodes)}. Training data size: {len(training_data)}. Threshold used: {threshold_cum_reward}")
     return training_data
     
 
@@ -181,7 +181,10 @@ def train_policy_from_data(training_data, policy):
     assert isinstance(policy, nn.Module), "Policy must be a PyTorch neural network model."
     # first assert that the given policy matches the given training data
     assert num_obs == policy[0].in_features, f"Policy input size does not match training data. {num_obs} != {policy[0].in_features}"
-    assert num_actions == policy[-1].out_features, f"Policy output size does not match training data. {num_actions} != {policy[-1].out_features}"
+    
+    num_actions_model = [layer for layer in policy if isinstance(layer, nn.Linear)][-1].out_features
+
+    assert num_actions == num_actions_model, f"Policy output size does not match training data. {num_actions} != {policy[-1].out_features}"
 
 
 
@@ -243,6 +246,7 @@ def initialize_nn_policy(env: Environment):
         nn.Linear(64, 64),
         nn.ReLU(),
         nn.Linear(64, num_actions),
+        nn.Tanh()  # Assuming actions are in the range [-1, 1]
     )
     return policy
 
@@ -256,14 +260,11 @@ if __name__ == "__main__":
     
     policy = initialize_random_policy(env)
     nn_policy = initialize_nn_policy(env)
-    
-    
+
     for i in tqdm(range(training_loops), desc="Training Loops"):
         episodes, avg_reward, med_reward, avg_steps = generate_episodes(env, policy, num_episodes = 50)
         print(f"Training loop {i}: Avg Reward: {avg_reward:.1f}, Median Reward: {med_reward:.1f}, Avg Steps: {avg_steps:.1f}")
         data = prepare_training_data_from_episodes(episodes, threshold_cum_reward=min(100, 15+30*i))
-        # append this data to a csv file
-        
         nn_policy = train_policy_from_data(data, nn_policy)
         policy = action_sampler(nn_policy)
         # if (avg_reward == 500):
